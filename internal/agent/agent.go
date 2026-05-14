@@ -71,6 +71,7 @@ var (
 
 type SessionAgentCall struct {
 	SessionID        string
+	ParentSessionID  string // Added for prompt caching affinity
 	Prompt           string
 	ProviderOptions  fantasy.ProviderOptions
 	Attachments      []message.Attachment
@@ -203,11 +204,20 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
 	}
 
+	// Inject affinity headers into the context for the transport layer
+	headers := map[string]string{
+		"x-session-affinity": call.SessionID,
+	}
+	if call.ParentSessionID != "" {
+		headers["x-parent-session-id"] = call.ParentSessionID
+	}
+
 	agent := fantasy.NewAgent(
 		largeModel.Model,
 		fantasy.WithSystemPrompt(systemPrompt),
 		fantasy.WithTools(agentTools...),
 		fantasy.WithUserAgent(userAgent),
+		fantasy.WithHeaders(headers),
 	)
 
 	sessionLock := sync.Mutex{}
@@ -654,9 +664,17 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fan
 	defer a.activeRequests.Del(sessionID)
 	defer cancel()
 
+	headers := map[string]string{
+		"x-session-affinity": sessionID,
+	}
+	if currentSession.ParentSessionID != "" {
+		headers["x-parent-session-id"] = currentSession.ParentSessionID
+	}
+
 	agent := fantasy.NewAgent(largeModel.Model,
 		fantasy.WithSystemPrompt(string(summaryPrompt)),
 		fantasy.WithUserAgent(userAgent),
+		fantasy.WithHeaders(headers),
 	)
 	summaryMessage, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
 		Role:             message.Assistant,

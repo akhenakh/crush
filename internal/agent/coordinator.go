@@ -190,9 +190,17 @@ func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, 
 		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
 	}
 
+	// Fetch the session to check for parent-child relationship for caching affinity
+	sess, err := c.sessions.Get(ctx, sessionID)
+	parentID := ""
+	if err == nil {
+		parentID = sess.ParentSessionID
+	}
+
 	run := func() (*fantasy.AgentResult, error) {
 		return c.currentAgent.Run(ctx, SessionAgentCall{
 			SessionID:        sessionID,
+			ParentSessionID:  parentID, // Pass the parent ID
 			Prompt:           prompt,
 			Attachments:      attachments,
 			MaxOutputTokens:  maxTokens,
@@ -1066,6 +1074,7 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	// Run the agent
 	result, err := params.Agent.Run(ctx, SessionAgentCall{
 		SessionID:        session.ID,
+		ParentSessionID:  params.SessionID, // params.SessionID is the ID of the calling (parent) session
 		Prompt:           params.Prompt,
 		MaxOutputTokens:  maxTokens,
 		ProviderOptions:  getProviderOptions(model, providerCfg),

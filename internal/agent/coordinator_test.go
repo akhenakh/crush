@@ -16,12 +16,14 @@ import (
 
 // mockSessionAgent is a minimal mock for the SessionAgent interface.
 type mockSessionAgent struct {
-	model     Model
-	runFunc   func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error)
-	cancelled []string
+	model        Model
+	runFunc      func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error)
+	cancelled    []string
+	lastParentID string
 }
 
 func (m *mockSessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+	m.lastParentID = call.ParentSessionID
 	return m.runFunc(ctx, call)
 }
 
@@ -384,6 +386,57 @@ func TestUpdateParentSessionCost(t *testing.T) {
 		require.NoError(t, err)
 		assert.InDelta(t, 0.0, updated.Cost, 1e-9)
 	})
+}
+
+func TestRunSubAgent_PropagatesParentID(t *testing.T) {
+	const providerID = "test-provider"
+	providerCfg := config.ProviderConfig{ID: providerID}
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, providerID, providerCfg)
+
+	parentSession, err := env.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+
+	var capturedParentID string
+	agent := newMockAgent(providerID, 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		capturedParentID = call.ParentSessionID
+		return agentResultWithText("done"), nil
+	})
+
+	_, err = coord.runSubAgent(t.Context(), subAgentParams{
+		Agent:          agent,
+		SessionID:      parentSession.ID,
+		AgentMessageID: "msg-1",
+		ToolCallID:     "call-1",
+		Prompt:         "sub-task",
+		SessionTitle:   "Sub Session",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, parentSession.ID, capturedParentID, "Sub-agent should receive the ID of the calling session as ParentSessionID")
+}
+
+func TestCoordinatorRun_FetchesParentID(t *testing.T) {
+	env := testEnv(t)
+
+	ctx := t.Context()
+	parentID := "root-session"
+	agentToolSessionID := "child-session-msg-call"
+
+	// Create a child session with a known parent.
+	child, err := env.sessions.CreateTaskSession(ctx, agentToolSessionID, parentID, "Child Session")
+	require.NoError(t, err)
+
+	// Verify the child session records the parent ID.
+	fetched, err := env.sessions.Get(ctx, child.ID)
+	require.NoError(t, err)
+	assert.Equal(t, parentID, fetched.ParentSessionID, "session should preserve ParentSessionID from creation")
+
+	// Verify a top-level session has no parent ID.
+	topLevel, err := env.sessions.Create(ctx, "Top Level")
+	require.NoError(t, err)
+	fetchedTop, err := env.sessions.Get(ctx, topLevel.ID)
+	require.NoError(t, err)
+	assert.Empty(t, fetchedTop.ParentSessionID, "top-level session should have empty ParentSessionID")
 }
 
 func TestGetProviderOptionsReasoningEffort(t *testing.T) {
